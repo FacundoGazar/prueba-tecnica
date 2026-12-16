@@ -1,0 +1,79 @@
+{
+  "inicio_utc": "2026-12-16T02:59:33.788194+00:00",
+  "objetivo": "excel",
+  "usar_ia": false,
+  "estado": "completa",
+  "etapas": [
+    {
+      "skill": "leer_documentos",
+      "inicio_utc": "2026-12-16T02:59:33.810426+00:00",
+      "estado": "completa",
+      "producto": "documentos",
+      "alertas": {
+        "LECTURA_FALLIDA": 1,
+        "CLAVE_REPETIDA_EN_ARCHIVOS": 2,
+        "RECEPTOR_A_REVISAR": 1,
+        "REMITO": 1,
+        "TOTAL_ILEGIBLE": 1,
+        "CONTROL_COMPONENTES": 2
+      },
+      "comprobantes": 66,
+      "fin_utc": "2026-12-16T02:59:34.615336+00:00"
+    },
+    {
+      "skill": "conciliar_compras",
+      "inicio_utc": "2026-12-16T02:59:34.615336+00:00",
+      "estado": "completa",
+      "producto": "compras",
+      "alertas": {
+        "CUIT_MOD11": 29,
+        "LECTURA_FALLIDA": 1,
+        "CLAVE_REPETIDA_EN_ARCHIVOS": 2,
+        "FECHA_FUERA_PERIODO": 1,
+        "IDENTIDAD_PROPUESTA": 2,
+        "IVA_SIN_DISCRIMINAR": 1,
+        "DIFERENCIA_IMPORTE": 8,
+        "FECHA_AMBIGUA": 2,
+        "TOTAL_ILEGIBLE": 1,
+        "CONTROL_COMPONENTES": 2,
+        "SIN_RESPALDO": 2,
+        "CUIT_RECUPERADO": 1,
+        "SUMA_LIBRO": 2,
+        "DUPLICADO_LIBRO": 1,
+        "COTIZACION_SIN_VERIFICAR": 1,
+        "OTRO_PERIODO": 1,
+        "RECEPTOR_A_REVISAR": 1,
+        "REMITO": 1,
+        "SIN_REGISTRAR": 1
+      },
+      "cruces": 66,
+      "fin_utc": "2026-12-16T02:59:34.645652+00:00"
+    },
+    {
+      "skill": "conciliar_pagos",
+      "inicio_utc": "2026-12-16T02:59:34.645652+00:00",
+      "estado": "completa",
+      "producto": "pagos",
+      "alertas": {
+        "CUIT_MOD11": 51,
+        "TRANSFERENCIA_RECHAZADA": 1,
+        "PAGO_SIN_IMPUTAR": 10,
+        "SALDO_CENTAVOS": 2,
+        "SALDO_A_FAVOR": 1
+      },
+      "saldo_30_11_ars": "111979051.92",
+      "saldo_tras_diciembre_ars": "16084586.45",
+      "fin_utc": "2026-12-16T02:59:34.889597+00:00"
+    },
+    {
+      "skill": "generar_excel",
+      "inicio_utc": "2026-12-16T02:59:34.889597+00:00",
+      "estado": "completa",
+      "producto": "excel",
+      "alertas": {},
+      "archivo": "salida\\conciliacion_noviembre_2026.xlsx",
+      "fin_utc": "2026-12-16T02:59:35.406457+00:00"
+    }
+  ],
+  "fin_utc": "2026-12-16T02:59:35.406457+00:00"
+}
