@@ -1,0 +1,9 @@
+**
+!requirements.txt
+!main.py
+!orquestador.py
+!excel.py
+!skills/
+!skills/**
+!conciliacion/
+!conciliacion/*.py

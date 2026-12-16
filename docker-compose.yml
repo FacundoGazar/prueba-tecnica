@@ -1,0 +1,11 @@
+services:
+  cierre:
+    build: .
+    environment:
+      STRICT_CUIT_MOD11: ${STRICT_CUIT_MOD11:-false}
+    volumes:
+      - ./data:/app/data:ro
+      - ./salida:/app/salida
+      - ocr:/app/.cache-conciliacion
+volumes:
+  ocr:
