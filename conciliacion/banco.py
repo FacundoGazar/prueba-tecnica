@@ -1,15 +1,17 @@
 """Adaptadores del extracto por cuenta y del archivo de certificados."""
 import csv
+import logging
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
+import re
 from typing import Callable
 
 from openpyxl import load_workbook
 
-from .libro import importe
-from .contratos import Incidencia
+from .contratos import Incidencia, validar_cuit
+from .libro import controlar_cuit, importe, proyectar_filas
 
 
 @dataclass
@@ -124,10 +126,21 @@ def auditar_cuenta(hoja, movimientos: list[Movimiento]) -> list[Incidencia]:
 def leer_extracto(ruta: Path, lectores: dict[str, Callable] | None = None) -> Extracto:
     wb = load_workbook(ruta, data_only=True, read_only=True)
     resultado = Extracto([], [])
+    cuits_vistos: set[str] = set()
     try:
         for nombre, lector in (LECTORES if lectores is None else lectores).items():
             hoja = wb[nombre]
+            if nombre in LECTORES:
+                class VistaCuenta:
+                    title = nombre
+                    values = [v if cabecera or not any(isinstance(x, str) and
+                              re.match(r"^(?:SUBTOTAL|TOTAL)\b", x.strip(), re.I) for x in v)
+                              else (None,) * len(v) for _, v, cabecera in proyectar_filas(hoja)]
+                hoja = VistaCuenta()
             movimientos = lector(hoja)
+            for m in movimientos:
+                for cuit in re.findall(r"\bCUIT\s*:?\s*(\d{2}-?\d{8}-?\d)\b", m.concepto, re.I):
+                    controlar_cuit(cuit, m.origen, resultado.incidencias, cuits_vistos)
             resultado.movimientos.extend(movimientos)
             resultado.incidencias.extend(auditar_cuenta(hoja, movimientos))
         return resultado
@@ -141,8 +154,13 @@ def leer_banco(ruta: Path, lectores: dict[str, Callable] | None = None) -> list[
 
 def leer_retenciones(ruta: Path) -> list[Retencion]:
     with ruta.open(encoding="cp1252", newline="") as archivo:
-        return [Retencion(fila, fecha_banco(r["Fecha"]), r["Nro Certificado"].strip(),
+        certificados = [Retencion(fila, fecha_banco(r["Fecha"]), r["Nro Certificado"].strip(),
                           r["CUIT Retenido"].replace("-", ""), r["Impuesto"], importe(r["Base Imponible"]),
                           importe(r["Alícuota"].rstrip("%")), importe(r["Importe Retenido"]),
                           r["Comprobantes"].strip())
                 for fila, r in enumerate(csv.DictReader(archivo, delimiter=";"), 2)]
+    for r in certificados:
+        aviso = validar_cuit(r.cuit, f"Certificado {r.certificado}")
+        if aviso:
+            logging.getLogger(__name__).warning("%s: %s", aviso.codigo, aviso.descripcion_determinista)
+    return certificados

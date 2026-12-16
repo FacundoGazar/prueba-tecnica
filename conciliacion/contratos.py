@@ -2,6 +2,8 @@ from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 from typing import Literal
+import os
+import re
 
 Severidad = Literal["info", "advertencia", "error"]
 
@@ -11,6 +13,19 @@ class Incidencia:
     codigo: str
     severidad: Severidad
     descripcion_determinista: str
+
+
+def validar_cuit(cuit: str, origen: str = "") -> Incidencia | None:
+    if not re.fullmatch(r"[0-9]{11}", cuit):
+        raise ValueError(f"{origen}: CUIT inválido {cuit!r}; se requieren 11 dígitos.")
+    pesos = (5, 4, 3, 2, 7, 6, 5, 4, 3, 2)
+    resto = sum(int(d) * p for d, p in zip(cuit[:10], pesos)) % 11
+    if (11 - resto) % 11 == int(cuit[-1]):
+        return None
+    detalle = f"{origen}: dígito verificador incompatible con CUIT {cuit}."
+    if os.getenv("STRICT_CUIT_MOD11", "false").strip().lower() == "true":
+        raise ValueError(detalle)
+    return Incidencia("CUIT_MOD11", "info", detalle)
 
 
 @dataclass(frozen=True)

@@ -24,7 +24,8 @@ def main() -> None:
     logging.getLogger("pypdf").setLevel(logging.ERROR)
     config = Configuracion(documentos=args.documentos, libro=args.libro, banco=args.banco,
                            retenciones=args.retenciones, cache=args.cache, salida=args.salida, usar_ia=args.usar_ia)
-    resultado = ejecutar(config, args.etapa)
+    resultados = ejecutar(config, args.etapa, completo=True)
+    resultado = resultados[args.etapa]
     if args.etapa == "pagos":
         incidencias = resultado.incidencias
         print(f"Saldo neto de facturas al 30/11: {resultado.saldo_30_11} ARS.")
@@ -48,6 +49,12 @@ def main() -> None:
             datos.update(saldo_30_11=resultado.saldo_30_11,
                          saldo_cierre_tras_diciembre=resultado.saldo_cierre_tras_diciembre)
             for fila, factura in zip(datos["facturas"], resultado.facturas):
+                fila.update(saldo_30_11=factura.saldo_30_11, saldo_final=factura.saldo_final)
+        if args.etapa == "excel":
+            datos.update({nombre: asdict(valor) for nombre, valor in resultados.items() if nombre != "excel"})
+            pagos = resultados["pagos"]
+            datos["pagos"].update(saldo_30_11=pagos.saldo_30_11, saldo_cierre_tras_diciembre=pagos.saldo_cierre_tras_diciembre)
+            for fila, factura in zip(datos["pagos"]["facturas"], pagos.facturas):
                 fila.update(saldo_30_11=factura.saldo_30_11, saldo_final=factura.saldo_final)
         args.json.write_text(json.dumps(datos, ensure_ascii=False, indent=2, default=str),
                              encoding="utf-8")

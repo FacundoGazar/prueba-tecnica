@@ -1,5 +1,6 @@
 from collections import defaultdict
 from pathlib import Path
+import re
 
 from .contratos import ClaveComprobante, Incidencia, Pagina, ResultadoDocumentos
 from .interpretacion import identificar, interpretar
@@ -14,7 +15,7 @@ class AgenteDocumentos:
 
     def ejecutar(self, carpeta: Path) -> ResultadoDocumentos:
         resultado = ResultadoDocumentos()
-        for archivo in sorted(carpeta.iterdir()):
+        for archivo in sorted(carpeta.iterdir(), key=lambda p: p.name.lower()):
             if archivo.suffix.lower() not in {".pdf", ".jpg", ".jpeg"}:
                 continue
             grupos: dict[ClaveComprobante, list[Pagina]] = defaultdict(list)
@@ -27,8 +28,10 @@ class AgenteDocumentos:
                     else:
                         grupos[clave].append(pagina)
             except Exception as error:
+                patron = re.search(r"(\d{1,5})-(\d{8})\b", archivo.stem)
+                pista = f" Posible número según el archivo: {patron[0]}." if patron else ""
                 resultado.incidencias.append(Incidencia("LECTURA_FALLIDA", "error",
-                    f"{archivo.name}: lectura interrumpida ({type(error).__name__})."))
+                    f"{archivo.name}: lectura interrumpida ({type(error).__name__}).{pista}"))
             for clave, paginas in grupos.items():
                 documento = interpretar(clave, tuple(paginas))
                 if documento.cuit_receptor != self.cuit_titular:
@@ -43,4 +46,6 @@ class AgenteDocumentos:
             if len(archivos) > 1:
                 resultado.incidencias.append(Incidencia("CLAVE_REPETIDA_EN_ARCHIVOS", "advertencia",
                     f"{clave}: figura en {', '.join(archivos)}."))
+        if self.visual.motivo_offline:
+            resultado.incidencias.append(Incidencia("IA_OFFLINE", "advertencia", self.visual.motivo_offline))
         return resultado

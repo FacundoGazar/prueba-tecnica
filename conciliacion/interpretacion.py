@@ -6,7 +6,7 @@ from decimal import Decimal
 
 from .contratos import ClaveComprobante, Comprobante, Incidencia, Pagina
 
-TIPOS = {"01": "FA", "02": "ND A", "03": "NC A", "06": "FB", "11": "FC", "91": "REMITO"}
+TIPOS = {"01": "FA", "02": "ND A", "03": "NC A", "06": "FB", "07": "ND B", "08": "NC B", "11": "FC", "12": "ND C", "13": "NC C", "91": "REMITO"}
 CUIT = r"c\.?u\.?i\.?t\.?\s*:?\s*(\d{2}-?\d{8}-?\d)\b"
 DINERO = r"(\d+(?:[.,]\d{3})*[.,]\d{2})(?![\d.,])"
 
@@ -23,13 +23,28 @@ def campo(patron: str, texto: str) -> str | None:
 
 def identificar(pagina: Pagina) -> ClaveComprobante | None:
     texto = normalizar(pagina.texto)
-    cuits = re.findall(CUIT, texto)
+    cuits = [c for c in re.findall(CUIT, texto) if c.replace("-", "") != "30633806129"]
     if not cuits:
         return None
     cuit = cuits[0]
     tipo = TIPOS.get(campo(r"cod\.?\s*(\d{2})", texto))
     punto = campo(r"punto\s*de\s*venta\s*:\s*(\d{1,5})", texto)
     numero = campo(r"comp\.?\s*nro\.?\s*:\s*(\d{1,8})", texto)
+    sin_codigo = re.search(r"\b(factura|nota de credito|nota de debito|nc|nd|f)\s*([abc])\b", texto)
+    if not tipo and sin_codigo:
+        familia = {"factura": "F", "f": "F", "nota de credito": "NC ", "nc": "NC ",
+                   "nota de debito": "ND ", "nd": "ND "}[sin_codigo[1]]
+        tipo = familia + sin_codigo[2].upper()
+    if not tipo and re.search(r"(?m)^[abc]\s*$", texto):
+        letra = campo(r"^([abc])\s*$", texto).upper()
+        for etiqueta, prefijo in [("nota de credito", "NC "), ("nota de debito", "ND "), ("factura", "F")]:
+            if etiqueta in texto:
+                tipo = prefijo + letra
+                break
+    if tipo and not punto:
+        numero_completo = re.search(r"\b(\d{1,5})-(\d{8})\b", texto)
+        if numero_completo:
+            punto, numero = numero_completo.groups()
     if not punto:
         formato = re.search(r"(factura\s+a|fact\.\s*\(a\))\s+n[º°]\s*(?:a-)?(\d{1,5})-(\d{8})", texto)
         if formato:
@@ -49,7 +64,7 @@ def decimal_impreso(valor: str) -> Decimal:
 
 
 def importes(etiqueta: str, texto: str) -> list[Decimal]:
-    patron = rf"(?:{etiqueta})[ \t]*:?\s*(?:ars|usd|eur|\$|s)?\s*{DINERO}"
+    patron = rf"(?:{etiqueta})[ \t]*:?\s*(?:ar\$|u\$s|us\$|ars|usd|eur|\$|s)?\s*{DINERO}"
     return [decimal_impreso(v) for v in re.findall(patron, texto, re.MULTILINE)]
 
 
@@ -59,9 +74,15 @@ def primer_importe(etiqueta: str, texto: str) -> Decimal | None:
 
 
 def fecha_emision(texto: str) -> date | None:
+    texto = normalizar(texto)
     valor = campo(r"fecha\s*(?:de\s*emisi[o0]n)?\s*:?\s*(\d{1,4}[/-]\w+[/-]\d{2,4})", texto)
     if valor:
-        for formato in ("%d/%m/%Y", "%Y/%m/%d", "%d-%b-%Y"):
+        partes = re.split(r"[/-]", valor)
+        meses = "ene feb mar abr may jun jul ago sep oct nov dic".split()
+        if partes[1].lower() in meses:
+            partes[1] = str(1 + meses.index(partes[1].lower()))
+        valor = "-".join(partes)
+        for formato in ("%d-%m-%Y", "%Y-%m-%d", "%d-%m-%y"):
             try:
                 return datetime.strptime(valor, formato).date()
             except ValueError:
@@ -71,7 +92,7 @@ def fecha_emision(texto: str) -> date | None:
 
 def interpretar(clave: ClaveComprobante, paginas: tuple[Pagina, ...]) -> Comprobante:
     texto = normalizar("\n".join(p.texto for p in paginas))
-    totales = importes(r"importe\s*total|total a pagar|^total:", texto)
+    totales = importes(r"importe\s*total|total a pagar|^total\b", texto)
     alicuotas = importes(r"i\.?v\.?a\.?\s*\(?\s*\d+[.,]\d+\s*%\)?", texto)
     cuits = {c.replace("-", "") for c in re.findall(CUIT, texto)}
     receptores = cuits - {clave.cuit_emisor}
@@ -79,8 +100,8 @@ def interpretar(clave: ClaveComprobante, paginas: tuple[Pagina, ...]) -> Comprob
         clave=clave, paginas=paginas, fecha=fecha_emision(texto),
         cuit_receptor=next(iter(receptores)) if len(receptores) == 1 else None,
         moneda=(campo(r"moneda:\s*([a-z]{3})", texto) or "ars").upper(),
-        neto_gravado=primer_importe(r"importe\s*neto\s*gravado|base imponible|^neto:", texto),
-        subtotal=primer_importe(r"^subtotal:", texto),
+        neto_gravado=primer_importe(r"importe\s*neto\s*gravado|base imponible|^neto\b", texto),
+        subtotal=primer_importe(r"^sub-?total\b", texto),
         iva=sum(alicuotas, Decimal(0)) if alicuotas else None,
         otros_tributos=primer_importe(r"importe\s*otros\s*tributos", texto),
         total_impreso=totales[0] if len(totales) == 1 else None,
@@ -88,6 +109,7 @@ def interpretar(clave: ClaveComprobante, paginas: tuple[Pagina, ...]) -> Comprob
         asociado=campo(r"comprobante asociado:\s*([^\n]+)", texto),
         cae=campo(r"c\.?a\.?e\.?\s*(?:n[º°]?)?\s*:?\s*(\d{14})\b", texto),
     )
+
     def observar(codigo: str, detalle: str) -> None:
         documento.incidencias.append(Incidencia(codigo, "advertencia", f"{clave}: {detalle}"))
 

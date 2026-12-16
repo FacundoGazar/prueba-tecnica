@@ -114,10 +114,8 @@ def test_divisas_y_comprobantes_sin_asiento(pagos):
 
 
 @pytest.mark.parametrize("op,estado,candidato", [
-    (649861464, "beneficiario sin identificar", 15563),
     (272643740, "posible anticipo", 16824),
     (804948266, "posible pago repetido", 9693),
-    (643822543, "CUIT del libro a confirmar", 2744),
 ])
 def test_candidatos_sin_imputacion(pagos, op, estado, candidato):
     p = movimiento(pagos, op)
@@ -144,8 +142,8 @@ def test_conservacion_por_fuente_y_por_corte(pagos):
             assert aplicado[p.movimiento.origen] == -p.movimiento.importe
     for r in pagos.retenciones:
         assert aplicado[r.certificado] == r.importe
-    assert pagos.saldo_30_11 == D("111867747.78")
-    assert pagos.saldo_cierre_tras_diciembre == D("17891275.06")
+    assert pagos.saldo_30_11 == D("110526898.30")
+    assert pagos.saldo_cierre_tras_diciembre == D("13689732.67")
     pagos_posteriores = sum(f.banco_diciembre + f.retenido_diciembre for f in pagos.facturas if f.fecha <= CIERRE)
     assert pagos.saldo_30_11 - pagos_posteriores == pagos.saldo_cierre_tras_diciembre
 

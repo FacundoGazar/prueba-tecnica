@@ -12,7 +12,7 @@ FACTURAS = Path(__file__).resolve().parents[1] / "data" / "facturas"
 
 @pytest.fixture(scope="module")
 def lote(tmp_path_factory):
-    agente = AgenteDocumentos(ExtraccionVisual(tmp_path_factory.mktemp("ocr"), solo_local=True))
+    agente = AgenteDocumentos(ExtraccionVisual(tmp_path_factory.mktemp("ocr")))
     return agente.ejecutar(FACTURAS)
 
 
@@ -103,7 +103,7 @@ def test_skill_visual_cache_por_fuente_y_fallback(tmp_path, monkeypatch, proveed
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setenv(proveedor.upper() + "_API_KEY", "simulada")
     img = Image.new("RGB", (16, 16))
-    skill = ExtraccionVisual(tmp_path)
+    skill = ExtraccionVisual(tmp_path, usar_ia=True)
     llamadas = []
     def respuesta(url, headers, datos):
         llamadas.append(url)
@@ -114,10 +114,21 @@ def test_skill_visual_cache_por_fuente_y_fallback(tmp_path, monkeypatch, proveed
         return {"candidates": [{"content": {"parts": [{"text": "lectura"}]}}]}
     monkeypatch.setattr("conciliacion.visual.solicitar", respuesta)
     monkeypatch.setattr(skill, "ocr", lambda imagen: "local")
-    assert skill.extraer(img, "hash1", 1) == ("lectura", proveedor)
-    assert skill.extraer(img, "hash1", 1) == ("lectura", proveedor)
+    valida = lambda texto: texto == "lectura"
+    assert skill.extraer(img, "hash1", 1, valida) == ("lectura", proveedor)
+    assert skill.extraer(img, "hash1", 1, valida) == ("lectura", proveedor)
     assert len(llamadas) == 1
-    assert skill.extraer(img, "hash2", 1) == ("local", "ocr")
+    assert skill.extraer(img, "hash2", 1, valida) == ("local", "ocr")
+
+
+@pytest.mark.parametrize("usar_ia,es_valido", [(False, False), (False, True), (True, True)])
+def test_ocr_primero_incluso_con_claves(tmp_path, monkeypatch, usar_ia, es_valido):
+    monkeypatch.setenv("OPENAI_API_KEY", "simulada")
+    monkeypatch.setenv("GEMINI_API_KEY", "simulada")
+    monkeypatch.setattr("conciliacion.visual.transcribir_remoto", lambda *a: pytest.fail("Red inesperada"))
+    skill = ExtraccionVisual(tmp_path, usar_ia)
+    monkeypatch.setattr(skill, "ocr", lambda imagen: "local")
+    assert skill.extraer(Image.new("RGB", (2, 2)), "hash", 1, lambda texto: es_valido) == ("local", "ocr")
 
 
 def test_pdf_con_texto_evade_la_skill_visual(tmp_path, monkeypatch):

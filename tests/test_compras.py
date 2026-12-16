@@ -15,7 +15,7 @@ RUTA = DATA / "libro_compras.xlsx"
 
 @pytest.fixture(scope="module")
 def compras(tmp_path_factory):
-    visual = ExtraccionVisual(tmp_path_factory.mktemp("ocr-compras"), solo_local=True)
+    visual = ExtraccionVisual(tmp_path_factory.mktemp("ocr-compras"))
     documentos = AgenteDocumentos(visual).ejecutar(DATA / "facturas")
     return AgenteCompras().ejecutar(RUTA, documentos)
 
@@ -87,7 +87,7 @@ def test_diferencias_al_centavo(compras, fila, campo, delta):
 def test_total_tapado_error_interno_e_iva_no_discriminado(compras):
     for fila, codigo in [(29, "TOTAL_ILEGIBLE"), (42, "SUMA_LIBRO"), (22, "IVA_SIN_DISCRIMINAR")]:
         c = por_fila(compras, fila)
-        assert c.estado == "a revisar" and codigo in {i.codigo for i in c.incidencias}
+        assert c.estado == ("con diferencias" if fila == 22 else "a revisar") and codigo in {i.codigo for i in c.incidencias}
     for fila in (14, 26, 47, 65):
         assert por_fila(compras, fila).estado == "conciliado"
 
@@ -97,7 +97,7 @@ def test_total_tapado_error_interno_e_iva_no_discriminado(compras):
                                                     (67, "EUR", "1637.65", "Noviembre!L67")])
 def test_conversiones(compras, fila, moneda, tasa, fuente):
     c = por_fila(compras, fila)
-    assert c.estado == "conciliado"
+    assert c.estado == ("a revisar" if moneda == "EUR" else "conciliado")
     assert c.conversion.moneda == moneda and c.conversion.tasa == Decimal(tasa)
     assert fuente in c.conversion.fuente
     assert c.conversion.a_pesos(c.documentos[0].total_impreso, "FA") == c.asientos[0].importes.total

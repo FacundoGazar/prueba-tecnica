@@ -4,6 +4,8 @@ import hashlib
 import io
 import json
 import os
+import re
+from collections.abc import Callable
 from pathlib import Path
 import tempfile
 from statistics import median
@@ -11,6 +13,8 @@ from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 from PIL import Image
+from .contratos import Pagina
+from .interpretacion import identificar, interpretar
 
 CONSIGNA = (
     "Transcribe literalmente el comprobante, en orden de lectura y conservando "
@@ -50,11 +54,28 @@ def transcribir_remoto(imagen: Image.Image, proveedor: str, modelo: str, clave: 
                      if p["type"] == "output_text")
 
 
+def lectura_valida(texto: str) -> bool:
+    pagina = Pagina("validación visual", 1, "visual", texto)
+    clave = identificar(pagina)
+    if clave is None or "ilegible" in texto.casefold():
+        return False
+    comprobante = interpretar(clave, (pagina,))
+    return not any(i.codigo in {"TOTAL_ILEGIBLE", "TOTALES_MULTIPLES", "FECHA_ILEGIBLE", "DESGLOSE_INCOMPLETO"}
+                   for i in comprobante.incidencias)
+
+
+def orden_cabecera(texto: str) -> int:
+    compacto = re.sub(r"\s+", "", texto.casefold())
+    cabecera = re.split(r"(?:importetotal|totalapagar|total:)", compacto, maxsplit=1)[0]
+    return sum(palabra in cabecera for palabra in ("cuit", "factura", "puntodeventa"))
+
+
 class ExtraccionVisual:
-    def __init__(self, cache: Path, solo_local: bool = False):
+    def __init__(self, cache: Path, usar_ia: bool = False):
         self.cache = cache
-        self.solo_local = solo_local
+        self.usar_ia = usar_ia
         self.motor = None
+        self.motivo_offline = None
 
     def ocr(self, imagen: Image.Image) -> str:
         from rapidocr_onnxruntime import RapidOCR
@@ -63,10 +84,18 @@ class ExtraccionVisual:
             self.motor = RapidOCR(intra_op_num_threads=2, inter_op_num_threads=1)
         if imagen.width > imagen.height:
             imagen = imagen.transpose(Image.Transpose.ROTATE_270)
+        texto = self._leer_orientacion(imagen)
+        puntaje = orden_cabecera(texto)
+        if puntaje < 3:
+            alternativa = self._leer_orientacion(imagen.transpose(Image.Transpose.ROTATE_180))
+            if orden_cabecera(alternativa) > puntaje:
+                return alternativa
+        return texto
+
+    def _leer_orientacion(self, imagen: Image.Image) -> str:
         lineas, _ = self.motor(imagen.convert("RGB"))
         if not lineas:
             return ""
-        # Ordenar etiquetas y valores sobre la misma línea aun si la foto está inclinada.
         pendientes = [(b[1][1] - b[0][1]) / max(1, b[1][0] - b[0][0])
                       for b, _, _ in lineas]
         pendiente = median(pendientes)
@@ -83,33 +112,46 @@ class ExtraccionVisual:
             filas[-1][1].append((x, texto))
         return "\n".join(" ".join(t for _, t in sorted(celdas)) for _, celdas in filas)
 
-    def extraer(self, imagen: Image.Image, hash_archivo: str, pagina: int) -> tuple[str, str]:
-        opciones = []
-        if not self.solo_local:
+    def extraer(self, imagen: Image.Image, hash_archivo: str, pagina: int,
+                es_valido: Callable[[str], bool] = lectura_valida) -> tuple[str, str]:
+        opciones = [("ocr", "rapidocr-1.4.4-orientacion-v3", "")]
+        lectura_local = ""
+        if self.usar_ia and not self.motivo_offline:
             for nombre, modelo in [("gemini", "gemini-2.5-flash"), ("openai", "gpt-4.1-mini")]:
                 clave = os.getenv(f"{nombre.upper()}_API_KEY")
                 if clave:
                     opciones.append((nombre, os.getenv(f"{nombre.upper()}_VISION_MODEL", modelo), clave))
-        opciones.append(("ocr", "rapidocr-1.4.4-filas-v2", ""))
+            if len(opciones) == 1:
+                self.motivo_offline = "Sin clave de API configurada; se mantiene el OCR local."
         for proveedor, modelo, clave in opciones:
             version = hashlib.sha256((modelo + CONSIGNA).encode()).hexdigest()[:16]
             ruta = self.cache / f"{hash_archivo}-{pagina}-{proveedor}-{version}.txt"
             if ruta.exists():
                 texto = ruta.read_text(encoding="utf-8")
-                if texto.strip():
-                    return texto, proveedor
-            if proveedor == "ocr":
+            elif proveedor == "ocr":
                 texto = self.ocr(imagen)
             else:
                 try:
                     texto = transcribir_remoto(imagen, proveedor, modelo, clave)
-                except (URLError, TimeoutError, OSError, ValueError, KeyError, TypeError, IndexError):
+                except (URLError, TimeoutError, OSError, ValueError, KeyError, TypeError, IndexError) as error:
+                    if getattr(error, "code", None) in (401, 403, 404, 429):
+                        self.motivo_offline = f"{proveedor}: HTTP {error.code}. Se mantiene el OCR local para el lote."
+                        break
                     continue
-            if texto.strip():
+            if texto.strip() and not ruta.exists():
                 self.cache.mkdir(parents=True, exist_ok=True)
-                with tempfile.NamedTemporaryFile(dir=self.cache, delete=False, mode="w",
-                                                 encoding="utf-8") as temporal:
-                    temporal.write(texto)
-                os.replace(temporal.name, ruta)
+                temporal_nombre = None
+                try:
+                    with tempfile.NamedTemporaryFile(dir=self.cache, delete=False, mode="w",
+                                                     encoding="utf-8") as temporal:
+                        temporal_nombre = temporal.name
+                        temporal.write(texto)
+                    os.replace(temporal_nombre, ruta)
+                finally:
+                    if temporal_nombre:
+                        Path(temporal_nombre).unlink(missing_ok=True)
+            if proveedor == "ocr":
+                lectura_local = texto
+            if texto.strip() and es_valido(texto):
                 return texto, proveedor
-        return "", "ocr"
+        return lectura_local, "ocr"

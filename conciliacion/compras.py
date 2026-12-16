@@ -2,12 +2,12 @@
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 import re
 
 from .contratos import ClaveComprobante, Comprobante, Incidencia, ResultadoDocumentos
+from .interpretacion import normalizar
 from .libro import Asiento, Libro, PERIODO, identificador, importe, leer_libro, nombre_base
 
 
@@ -19,7 +19,7 @@ class Conversion:
 
     def a_pesos(self, valor: Decimal, tipo: str) -> Decimal:
         convertido = (valor * self.tasa).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        return -abs(convertido) if tipo == "NC A" else convertido
+        return -abs(convertido) if tipo.startswith("NC ") else convertido
 
 
 @dataclass(frozen=True)
@@ -74,10 +74,15 @@ def conversion(doc: Comprobante, asiento: Asiento, libro: Libro) -> Conversion |
         if disponibles:
             cot = max(disponibles, key=lambda c: c.fecha)
             return Conversion("USD", cot.vendedor, f"Cotizaciones BNA vendedor del {cot.fecha}")
-    if doc.moneda == "EUR" and "EUR" in asiento.observaciones.upper():
-        encontrado = re.search(r"\bTC\s+([\d.]+,\d+)\b", asiento.observaciones, re.I)
-        if encontrado and importe(encontrado[1]) > 0:
-            return Conversion("EUR", importe(encontrado[1]), f"Noviembre!L{asiento.fila} (Observaciones)")
+    if doc.moneda == "EUR":
+        formato = r"(\d+(?:\.\d{3})*,\d+|\d+(?:\.\d+)?)"
+        obs = asiento.observaciones.strip()
+        encontrado = re.search(r"\bTC\s*:?\s*" + formato + r"(?![\d.,])", obs, re.I) or re.fullmatch(formato, obs)
+        if encontrado:
+            valor = encontrado[1]
+            tasa = importe(valor) if "," in valor else Decimal(valor)
+            if tasa > 0:
+                return Conversion("EUR", tasa, f"Noviembre!L{asiento.fila} (Observaciones)")
     return None
 
 
@@ -94,9 +99,14 @@ def comparar(cruce: CruceCompra, asiento: Asiento, doc: Comprobante, libro: Libr
         return
     campos = [("total", m.total, doc.total_impreso),
               ("percepciones y otros tributos", m.percepciones, doc.otros_tributos or Decimal(0))]
+    if cruce.conversion.fuente.endswith("(Observaciones)"):
+        cruce.incidencias.append(Incidencia("COTIZACION_SIN_VERIFICAR", "advertencia",
+            f"{ref}: {doc.moneda} a {cruce.conversion.tasa} ARS según {cruce.conversion.fuente}, sin cotización independiente."))
     if doc.clave.tipo == "FB":
         campos.append(("subtotal", m.neto + m.exento + m.iva, doc.subtotal))
         if m.iva:
+            campos.extend([("neto gravado", m.neto, Decimal(0)), ("no gravado / exento", m.exento, doc.subtotal),
+                           ("IVA", m.iva, Decimal(0))])
             cruce.incidencias.append(Incidencia("IVA_SIN_DISCRIMINAR", "advertencia",
                 f"{ref}: IVA registrado {m.iva} ARS, el comprobante B sólo informa subtotal {doc.subtotal}."))
     elif doc.clave.tipo == "FC":
@@ -116,7 +126,6 @@ def comparar(cruce: CruceCompra, asiento: Asiento, doc: Comprobante, libro: Libr
                 f"{ref}, {campo}: libro {registrado}, comprobante {esperado}, diferencia {dif.delta} ARS."))
 
 
-# Las estrategias sólo proponen pares. El agente exige unicidad en ambos sentidos.
 Estrategia = Callable[[Asiento, Comprobante, Libro], bool]
 
 
@@ -130,12 +139,9 @@ def identidad_parcial(asiento: Asiento, doc: Comprobante, libro: Libro) -> bool:
         return a.punto_venta != d.punto_venta
     if a.punto_venta != d.punto_venta:
         return False
-    # Una diferencia de CUIT requiere evidencia independiente del número y el importe.
     titulares = {p.cuit for p in libro.proveedores if nombre_base(p.nombre) == nombre_base(asiento.proveedor)}
     if titulares == {d.cuit_emisor}:
         return True
-    # El libro también contiene nombres abreviados. Admitir un CUIT con un único
-    # dígito diferente sólo si el nombre del libro ya aparece con el CUIT del PDF.
     conocidos = {r.clave.cuit_emisor for r in libro.asientos
                  if r.proveedor == asiento.proveedor and r.clave.cuit_emisor != a.cuit_emisor}
     return (conocidos == {d.cuit_emisor} and len(a.cuit_emisor) == len(d.cuit_emisor) == 11
@@ -234,10 +240,10 @@ def vincular_notas(libro: Libro, cruces: list[CruceCompra]) -> list[AplicacionNo
         saldos[pendiente.clave] = pendiente.saldo
     notas = []
     for c in cruces:
-        if c.clave.tipo != "NC A" or not c.asientos:
+        if not c.clave.tipo.startswith("NC ") or not c.asientos:
             continue
-        referencia = c.documentos[0].asociado if c.documentos else None
-        match = re.fullmatch(r"(factura [abc]) (\d+-\d+)", referencia or "", re.I)
+        referencia = normalizar(c.documentos[0].asociado or "") if c.documentos else ""
+        match = re.fullmatch(r"(factura [abc]|f[abc])\s*(?:n[º°]?\s*)?(\d+-\d+)", referencia)
         factura = identificador(c.clave.cuit_emisor, *match.groups()) if match else None
         if (factura and len(origenes[factura]) == 1 and c.estado == "conciliado"
                 and c.asientos[0].importes.total < 0):
@@ -248,7 +254,7 @@ def vincular_notas(libro: Libro, cruces: list[CruceCompra]) -> list[AplicacionNo
                                         anterior, saldos[factura]))
         else:
             c.incidencias.append(Incidencia("NC_SIN_APLICAR", "advertencia",
-                f"{c.clave}: revisar aplicación por {c.asientos[0].importes.total} ARS a {referencia}."))
+                f"{c.clave}: revisar aplicación por {c.asientos[0].importes.total} ARS a {c.documentos[0].asociado if c.documentos else None}."))
             if c.estado == "conciliado":
                 c.estado = "a revisar"
     return notas
